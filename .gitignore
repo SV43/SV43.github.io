@@ -1,0 +1,17 @@
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*~
+
+# Logs and local servers
+*.log
+.python-version
+
+# Mockups not published on GitHub Pages
+_preview/
