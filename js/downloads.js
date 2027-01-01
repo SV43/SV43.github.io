@@ -16,6 +16,7 @@
   var files = [];
   var hasGoodCounts = false;
   var pollTimer = 0;
+  var jsonCache = {};
 
   function cleanVersion(tag) {
     return String(tag || "").replace(/^v/i, "").trim();
@@ -202,11 +203,20 @@
   }
 
   function fetchJson(url) {
+    var cached = jsonCache[url];
+    var headers = { Accept: "application/vnd.github+json" };
+    if (cached && cached.etag) headers["If-None-Match"] = cached.etag;
     return fetch(url, {
-      headers: { Accept: "application/vnd.github+json" }
+      headers: headers,
+      cache: "no-store"
     }).then(function (response) {
+      if (response.status === 304 && cached) return cached.data;
       if (!response.ok) throw new Error("release");
-      return response.json();
+      var etag = response.headers.get("ETag");
+      return response.json().then(function (data) {
+        jsonCache[url] = { etag: etag, data: data };
+        return data;
+      });
     });
   }
 
@@ -249,20 +259,30 @@
     counts[group] = (counts[group] || 0) + 1;
     renderCounts(group);
     window.setTimeout(function () {
-      load(group).catch(function () {});
+      refresh(group);
     }, 1500);
   });
 
-  load()
-    .catch(function () {
+  function refresh(bumpedGroup) {
+    return load(bumpedGroup).catch(function () {
+      if (hasGoodCounts) {
+        renderCounts();
+        return;
+      }
       fallback("Не удалось загрузить список файлов. Кнопки ведут на страницу последнего релиза GitHub.");
     });
+  }
+
+  refresh();
 
   pollTimer = window.setInterval(function () {
-    load().catch(function () {
-      if (hasGoodCounts) renderCounts();
-    });
+    if (document.hidden) return;
+    refresh();
   }, POLL_MS);
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") refresh();
+  });
 
   window.addEventListener("beforeunload", function () {
     if (pollTimer) window.clearInterval(pollTimer);
