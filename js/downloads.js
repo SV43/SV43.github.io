@@ -1,15 +1,20 @@
 (function () {
   var LATEST_PAGE = "https://github.com/SV43/Fluvon-Player/releases/latest";
-  var API_URL = "https://api.github.com/repos/SV43/Fluvon-Player/releases/latest";
+  var LATEST_API = "https://api.github.com/repos/SV43/Fluvon-Player/releases/latest";
+  var RELEASES_API = "https://api.github.com/repos/SV43/Fluvon-Player/releases";
+  var PAGE_SIZE = 100;
   var POLL_MS = 20000;
+  var GROUPS = ["android", "tv", "windows", "macos"];
 
   var statusEl = document.getElementById("dl-status");
   var titleEl = document.querySelector("[data-download-title]");
+  var totalEl = document.querySelector("[data-count-total]");
   var versionNodes = document.querySelectorAll("[data-version-label]");
   var releasePage = document.querySelector("[data-release-page]");
 
-  var counts = {};
+  var counts = { android: 0, tv: 0, windows: 0, macos: 0 };
   var files = [];
+  var hasGoodCounts = false;
   var pollTimer = 0;
 
   function cleanVersion(tag) {
@@ -81,10 +86,28 @@
     return "";
   }
 
-  function sumGroup(group) {
-    return files.reduce(function (acc, file) {
-      return platformOf(file.name) === group ? acc + (counts[file.name] || 0) : acc;
+  function emptyCounts() {
+    return { android: 0, tv: 0, windows: 0, macos: 0 };
+  }
+
+  function totalOf(sums) {
+    return GROUPS.reduce(function (acc, group) {
+      return acc + (sums[group] || 0);
     }, 0);
+  }
+
+  function sumPublished(releases) {
+    var sums = emptyCounts();
+    (releases || []).forEach(function (release) {
+      if (!release || release.draft) return;
+      var assets = Array.isArray(release.assets) ? release.assets : [];
+      assets.forEach(function (asset) {
+        var group = platformOf(asset.name);
+        if (!group) return;
+        sums[group] += asset.download_count || 0;
+      });
+    });
+    return sums;
   }
 
   function setVersion(version) {
@@ -101,14 +124,21 @@
     link.href = asset.url;
   }
 
+  function renderTotal() {
+    if (!totalEl) return;
+    totalEl.hidden = false;
+    totalEl.textContent = "Скачиваний: " + totalOf(counts);
+  }
+
   function renderCounts(bumpedGroup) {
-    ["android", "tv", "windows", "macos"].forEach(function (group) {
+    GROUPS.forEach(function (group) {
       var node = document.querySelector('[data-count-platform="' + group + '"]');
       if (!node) return;
       node.hidden = false;
-      node.textContent = downloadsWord(sumGroup(group));
+      node.textContent = downloadsWord(counts[group] || 0);
       node.classList.toggle("is-bump", bumpedGroup === group);
     });
+    renderTotal();
   }
 
   function renderCountsUnavailable() {
@@ -117,9 +147,13 @@
       node.textContent = "—";
       node.classList.remove("is-bump");
     });
+    if (totalEl) {
+      totalEl.hidden = false;
+      totalEl.textContent = "Скачиваний: —";
+    }
   }
 
-  function ingest(release, bumpedGroup) {
+  function ingest(release, releases, bumpedGroup) {
     var assets = Array.isArray(release.assets) ? release.assets : [];
     files = assets.map(function (asset) {
       return {
@@ -128,9 +162,13 @@
         count: asset.download_count || 0
       };
     }).filter(function (file) { return file.name; });
-    files.forEach(function (file) {
-      counts[file.name] = Math.max(counts[file.name] || 0, file.count);
+
+    var sums = sumPublished(releases);
+    GROUPS.forEach(function (group) {
+      counts[group] = Math.max(counts[group] || 0, sums[group] || 0);
     });
+    hasGoodCounts = true;
+
     var version = cleanVersion(release.tag_name || release.name);
     setVersion(version);
     Object.keys(picks).forEach(function (key) {
@@ -138,7 +176,7 @@
     });
     if (release.html_url && releasePage) releasePage.href = release.html_url;
     if (!files.length) {
-      renderCountsUnavailable();
+      renderCounts(bumpedGroup);
       if (statusEl) statusEl.textContent = "В последнем релизе пока нет файлов для скачивания.";
       return;
     }
@@ -155,21 +193,44 @@
       link.href = LATEST_PAGE;
     });
     if (releasePage) releasePage.href = LATEST_PAGE;
-    renderCountsUnavailable();
+    if (hasGoodCounts) {
+      renderCounts();
+    } else {
+      renderCountsUnavailable();
+    }
     if (statusEl) statusEl.textContent = message;
   }
 
-  function load(bumpedGroup) {
-    return fetch(API_URL, {
+  function fetchJson(url) {
+    return fetch(url, {
       headers: { Accept: "application/vnd.github+json" }
-    })
-      .then(function (response) {
-        if (!response.ok) throw new Error("release");
-        return response.json();
-      })
-      .then(function (release) {
-        ingest(release, bumpedGroup);
+    }).then(function (response) {
+      if (!response.ok) throw new Error("release");
+      return response.json();
+    });
+  }
+
+  function fetchAllReleases() {
+    var all = [];
+    function next(page) {
+      var url = RELEASES_API + "?per_page=" + PAGE_SIZE + "&page=" + page;
+      return fetchJson(url).then(function (chunk) {
+        if (!Array.isArray(chunk)) throw new Error("release");
+        all = all.concat(chunk);
+        if (chunk.length < PAGE_SIZE) return all;
+        return next(page + 1);
       });
+    }
+    return next(1);
+  }
+
+  function load(bumpedGroup) {
+    return Promise.all([
+      fetchJson(LATEST_API),
+      fetchAllReleases()
+    ]).then(function (pair) {
+      ingest(pair[0], pair[1], bumpedGroup);
+    });
   }
 
   function fileFromLink(link) {
@@ -183,10 +244,12 @@
     if (!link) return;
     var file = fileFromLink(link);
     if (!file) return;
-    counts[file.name] = (counts[file.name] || 0) + 1;
-    renderCounts(platformOf(file.name));
+    var group = platformOf(file.name);
+    if (!group) return;
+    counts[group] = (counts[group] || 0) + 1;
+    renderCounts(group);
     window.setTimeout(function () {
-      load(platformOf(file.name)).catch(function () {});
+      load(group).catch(function () {});
     }, 1500);
   });
 
@@ -196,7 +259,9 @@
     });
 
   pollTimer = window.setInterval(function () {
-    load().catch(function () {});
+    load().catch(function () {
+      if (hasGoodCounts) renderCounts();
+    });
   }, POLL_MS);
 
   window.addEventListener("beforeunload", function () {

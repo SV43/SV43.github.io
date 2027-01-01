@@ -525,6 +525,12 @@ button:focus-visible {
   object-position: top;
 }
 
+.dl-total {
+  margin: -4px 0 10px;
+  color: var(--muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
 .dl-status {
   margin: 0 0 18px;
   color: var(--muted);
